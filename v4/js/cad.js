@@ -61,33 +61,34 @@ async function unzip(buf) {
     }
   };
 }
+const tags = (el, n) => el.getElementsByTagNameNS('*', n);   // auch bei Vorsilben wie <x:row>
 async function readXlsx(buf) {
   const z = await unzip(buf);
   const parse = (t) => new DOMParser().parseFromString(t, 'application/xml');
   let sheetPath = 'xl/worksheets/sheet1.xml';
   try {
     const wb = parse(await z.text('xl/workbook.xml'));
-    const first = wb.getElementsByTagName('sheet')[0];
+    const first = tags(wb, 'sheet')[0];
     const ridAttr = first && (first.getAttribute('r:id') || first.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id'));
     const rels = parse(await z.text('xl/_rels/workbook.xml.rels'));
-    for (const r of rels.getElementsByTagName('Relationship')) if (r.getAttribute('Id') === ridAttr) {
+    for (const r of tags(rels, 'Relationship')) if (r.getAttribute('Id') === ridAttr) {
       const t = r.getAttribute('Target'); sheetPath = t.startsWith('/') ? t.slice(1) : 'xl/' + t.replace(/^\.\//, '');
     }
   } catch (e) { /* Standardpfad */ }
   if (!z.names.includes(sheetPath)) sheetPath = z.names.filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort()[0];
   const shared = [];
   const sst = await z.text('xl/sharedStrings.xml');
-  if (sst) for (const si of parse(sst).getElementsByTagName('si')) shared.push([...si.getElementsByTagName('t')].map(t => t.textContent).join(''));
+  if (sst) for (const si of tags(parse(sst), 'si')) shared.push([...tags(si, 't')].map(t => t.textContent).join(''));
   const doc = parse(await z.text(sheetPath));
   const rows = [];
   const colIdx = (ref) => { let c = 0; for (const ch of ref.replace(/\d+/g, '')) c = c * 26 + (ch.charCodeAt(0) - 64); return c - 1; };
-  for (const r of doc.getElementsByTagName('row')) {
+  for (const r of tags(doc, 'row')) {
     const ri = (+r.getAttribute('r') || rows.length + 1) - 1; const row = [];
-    for (const c of r.getElementsByTagName('c')) {
-      const t = c.getAttribute('t'); const v = c.getElementsByTagName('v')[0];
+    for (const c of tags(r, 'c')) {
+      const t = c.getAttribute('t'); const v = tags(c, 'v')[0];
       let val = '';
       if (t === 's') val = shared[+v?.textContent] ?? '';
-      else if (t === 'inlineStr') val = [...c.getElementsByTagName('t')].map(x => x.textContent).join('');
+      else if (t === 'inlineStr') val = [...tags(c, 't')].map(x => x.textContent).join('');
       else val = v ? v.textContent : '';
       row[colIdx(c.getAttribute('r') || 'A')] = val;
     }
@@ -109,6 +110,36 @@ function readCsv(text) {
   }
   if (cur || row.length) { row.push(cur); rows.push(row); }
   return rows;
+}
+// Excel/ODS/CSV über SheetJS (kann .xlsx, .xlsm, .xls, .ods) – alle Tabellenblätter; Rückfall: eigener Leser
+async function loadXLSX() {
+  if (window.XLSX) return true;
+  try { await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'lib/xlsx.full.min.js'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); }); return !!window.XLSX; }
+  catch (e) { return false; }
+}
+async function readBomFile(file) {
+  const buf = await file.arrayBuffer(), isText = /\.(csv|txt)$/i.test(file.name);
+  const sheets = [];
+  if (isText) sheets.push({ name: file.name, rows: readCsv(new TextDecoder(isUtf8(buf) ? 'utf-8' : 'windows-1252').decode(buf)) });
+  else {
+    if (await loadXLSX()) {
+      try {
+        const wb = XLSX.read(new Uint8Array(buf), { type: 'array', cellDates: false });
+        wb.SheetNames.forEach(n => { const ws = wb.Sheets[n]; if (ws) sheets.push({ name: n, rows: XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: true }) }); });
+      } catch (e) { diag('SheetJS: ' + e.message); }
+    }
+    if (!sheets.length) { try { sheets.push({ name: 'Blatt 1', rows: await readXlsx(buf) }); } catch (e) { throw new Error('Die Stückliste konnte nicht gelesen werden (' + e.message + '). Bitte als .xlsx oder .csv speichern.'); } }
+  }
+  // Das Blatt mit der besten Kopfzeile und den meisten Positionen nehmen
+  let best = null, firstErr = null;
+  for (const sh of sheets) {
+    try { const b = interpretBom(sh.rows); if (b.rows.length && (!best || b.score > best.score || (b.score === best.score && b.rows.length > best.rows.length))) { best = b; best.sheet = sh.name; } }
+    catch (e) { firstErr = firstErr || e; }
+  }
+  if (best) { diag(`Stückliste: Blatt „${best.sheet}“, ${best.rows.length} Positionen`); delete best.score; delete best.sheet; return best; }
+  // Hilfreiche Meldung: was stand in den ersten Zeilen?
+  const head = sheets.map(sh => { const r = (sh.rows || []).find(r => (r || []).filter(c => String(c ?? '').trim()).length >= 2) || []; return r.map(c => String(c ?? '').trim()).filter(Boolean).slice(0, 8).join(' | '); }).filter(Boolean)[0];
+  throw new Error('In der Stückliste wurde keine Spalte „Benennung“ gefunden.' + (head ? ` Gelesene Überschriften: ${head}` : ' Die Datei scheint leer zu sein.'));
 }
 function interpretBom(rows) {
   const tests = {
@@ -142,7 +173,7 @@ function interpretBom(rows) {
       note: c.note !== undefined ? String(row[c.note] ?? '').trim() : '',
     });
   }
-  return { cols: c, rows: out };
+  return { cols: c, rows: out, score: best.score };
 }
 function isUtf8(buf) { try { new TextDecoder('utf-8', { fatal: true }).decode(buf); return true; } catch { return false; } }
 
@@ -331,9 +362,7 @@ async function analyze() {
   try {
     S.bom = null;
     if (S.bomFile) {
-      const buf = await S.bomFile.arrayBuffer();
-      const rows = /\.xlsx$/i.test(S.bomFile.name) ? await readXlsx(buf) : readCsv(new TextDecoder(isUtf8(buf) ? 'utf-8' : 'windows-1252').decode(buf));
-      S.bom = interpretBom(rows);
+      S.bom = await readBomFile(S.bomFile);
     }
     if (gpuLost) resetThree();                         // nach Speicherengpass: 3D-Ansicht neu aufbauen
     DIAG.ev = []; DIAG.t0 = performance.now(); DIAG.failed = false; DIAG.blank = false; DIAG.thumbs = '';
@@ -1948,7 +1977,7 @@ function renderStart() {
       <label class="cad-drop ${S.stepFile ? 'filled' : ''}" id="cad-d-step"><input type="file" id="cad-f-step" multiple accept=".step,.stp,.STEP,.STP">
         <span class="ic">🧊</span><b>3D-Modell (STEP)</b><span class="small muted">Pflicht · Export aus SolidWorks (.step/.stp)</span>
         <span class="file" id="cad-n-step">${S.stepFile ? esc(S.stepFile.name) + ' · ' + (S.stepFile.size / 1048576).toFixed(1) + ' MB' : ''}</span></label>
-      <label class="cad-drop ${S.bomFile ? 'filled' : ''}" id="cad-d-bom"><input type="file" id="cad-f-bom" accept=".xlsx,.csv,.txt">
+      <label class="cad-drop ${S.bomFile ? 'filled' : ''}" id="cad-d-bom"><input type="file" id="cad-f-bom" accept=".xlsx,.xlsm,.xls,.ods,.csv,.txt">
         <span class="ic">📋</span><b>Stückliste</b><span class="small muted">Empfohlen · .xlsx oder .csv mit Pos., Art.-Nr., Benennung, Menge (optional Drehmoment)</span>
         <span class="file" id="cad-n-bom">${S.bomFile ? esc(S.bomFile.name) : ''}</span></label>
     </div>

@@ -1,8 +1,8 @@
 /* Offline-Betrieb: App-Dateien vorab cachen; Netzwerk zuerst, sonst Cache. */
-const CACHE = 'fw-recorder-v5.8.16';
+const CACHE = 'fw-recorder-v5.8.17';
 const FILES = ['./', 'index.html', 'manifest.webmanifest',
   'js/layout.js', 'js/db.js', 'js/annotate.js', 'js/media.js', 'js/zip.js', 'js/sync.js', 'js/export.js', 'js/pptx-import.js', 'js/app.js',
-  'lib/pptxgen.bundle.js',
+  'lib/pptxgen.bundle.js', 'lib/xlsx.full.min.js',
   'img/logo.png', 'img/scan.png', 'img/label-eol.jpg', 'img/label-vp.jpg', 'img/label-fa.jpg',
   'img/icon-180.png', 'img/icon-192.png', 'img/icon-512.png'];
 const ZXING = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
